@@ -1,40 +1,56 @@
 import { extractQuery } from "./engines.js";
 
-// When the user searches on another engine, run the same search on Google in a
-// minimized background window, wait for it to load (so it lands in browser
-// history and on the network where existing monitoring sees it), then close it.
+// When the user searches on another engine, run the same search on Google in
+// the background, wait for it to load (so it lands in browser history and on
+// the network where existing monitoring sees it), then close it.
 // Nothing is stored or sent anywhere other than that Google request.
+//
+// Windows / ChromeOS / Linux: a minimized, unfocused window.
+// macOS: Chrome raises new windows regardless of focus hints, so we use an
+// inactive tab in the user's own window instead, which can never take focus.
 
 const GOOGLE_SEARCH = "https://www.google.com/search?q=";
 const SETTLE_MS = 1500; // let Google finish loading/logging before we close
-const FAILSAFE_MS = 20000; // never leave a window open longer than this
+const FAILSAFE_MS = 20000; // never leave anything open longer than this
 const DEDUPE_MS = 10000; // engines fire several navigation events per search
 
 const recent = new Map(); // "tabId:query" -> timestamp
-const pending = new Set(); // ids of windows we created (in-memory copy)
+const ours = new Set(); // window ids we created (in-memory copy)
 
-async function trackWindow(id) {
-  pending.add(id);
-  const { ids = [] } = await chrome.storage.session.get("ids");
-  await chrome.storage.session.set({ ids: [...new Set([...ids, id])] });
+let isMac;
+async function onMac() {
+  if (isMac === undefined) isMac = (await chrome.runtime.getPlatformInfo()).os === "mac";
+  return isMac;
+}
+
+// Entries are "w:<windowId>" or "t:<tabId>", kept in session storage so a
+// suspended service worker can still clean up.
+async function track(entry) {
+  const { items = [] } = await chrome.storage.session.get("items");
+  await chrome.storage.session.set({ items: [...new Set([...items, entry])] });
   chrome.alarms.create("sweep", { delayInMinutes: 1 });
 }
 
-async function closeWindow(id) {
-  pending.delete(id);
+async function dispose(entry) {
+  const id = Number(entry.slice(2));
   try {
-    await chrome.windows.remove(id);
+    if (entry[0] === "w") {
+      ours.delete(id);
+      await chrome.windows.remove(id);
+    } else {
+      await chrome.tabs.remove(id);
+    }
   } catch {
     // already closed
   }
-  const { ids = [] } = await chrome.storage.session.get("ids");
-  await chrome.storage.session.set({ ids: ids.filter((x) => x !== id) });
+  const { items = [] } = await chrome.storage.session.get("items");
+  await chrome.storage.session.set({ items: items.filter((x) => x !== entry) });
 }
 
 // Safety net in case the service worker was suspended before cleanup ran.
 async function sweep() {
-  const { ids = [] } = await chrome.storage.session.get("ids");
-  await Promise.all(ids.map(closeWindow));
+  const { items = [] } = await chrome.storage.session.get("items");
+  await Promise.all(items.map(dispose));
 }
 chrome.alarms.onAlarm.addListener((alarm) => alarm.name === "sweep" && sweep());
 chrome.runtime.onStartup.addListener(sweep);
@@ -64,23 +80,35 @@ function refocus(windowId) {
   setTimeout(go, 500);
 }
 
-async function mirror(query, originWindowId) {
-  const win = await createHiddenWindow(GOOGLE_SEARCH + encodeURIComponent(query));
-  const tabId = win.tabs?.[0]?.id;
-  await trackWindow(win.id);
-
+// Opens the Google search out of sight; returns { tabId, entry }.
+async function openHidden(url, originWindowId) {
+  if ((await onMac()) && originWindowId != null) {
+    const tab = await chrome.tabs.create({ url, active: false, windowId: originWindowId });
+    const entry = `t:${tab.id}`;
+    await track(entry);
+    return { tabId: tab.id, entry };
+  }
+  const win = await createHiddenWindow(url);
+  ours.add(win.id);
+  const entry = `w:${win.id}`;
+  await track(entry);
   refocus(originWindowId);
+  return { tabId: win.tabs?.[0]?.id, entry };
+}
+
+async function mirror(query, originWindowId) {
+  const { tabId, entry } = await openHidden(GOOGLE_SEARCH + encodeURIComponent(query), originWindowId);
 
   let done = false;
   const finish = () => {
     if (done) return;
     done = true;
     chrome.tabs.onUpdated.removeListener(onUpdated);
-    closeWindow(win.id).then(() => refocus(originWindowId));
+    dispose(entry).then(() => entry[0] === "w" && refocus(originWindowId));
   };
   const onUpdated = (id, info) => {
     if (id === tabId && info.status === "complete") {
-      refocus(originWindowId);
+      if (entry[0] === "w") refocus(originWindowId);
       setTimeout(finish, SETTLE_MS);
     }
   };
@@ -106,7 +134,7 @@ async function handle(details) {
     // tab vanished; mirror anyway
   }
   // Never react to our own background windows.
-  if (pending.has(originWindowId)) return;
+  if (ours.has(originWindowId)) return;
 
   mirror(query, originWindowId).catch(() => {});
 }

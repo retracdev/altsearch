@@ -7,8 +7,8 @@ Users keep the freedom to pick their search engine. You keep the one place you a
 ## How it works
 
 1. A background service worker watches navigations for search URLs on supported engines (including single-page apps that change the URL without reloading).
-2. It opens `https://www.google.com/search?q=<same query>` in a new minimized window, without focus.
-3. Once the page finishes loading it waits about 1.5 seconds, then closes the window. A failsafe closes it after 20 seconds, and a periodic sweep removes any window left over if the worker was suspended.
+2. It opens `https://www.google.com/search?q=<same query>` out of sight: a minimized, unfocused window on Windows, ChromeOS and Linux, and an inactive background tab in the user's own window on macOS (where Chrome raises new windows no matter what).
+3. Once the page finishes loading it waits about 1.5 seconds, then closes it. A failsafe closes it after 20 seconds, and a periodic sweep removes any window left over if the worker was suspended.
 
 No settings, no popup, no options page, no per-engine toggle. The extension stores nothing and talks only to Google, to make that one search request.
 
