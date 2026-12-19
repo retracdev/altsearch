@@ -12,13 +12,14 @@ import { extractQuery } from "./engines.js";
 
 const GOOGLE_SEARCH = "https://www.google.com/search?q=";
 const MASK_TITLE = "AltSearch - Loading search";
-const RESTORE_MS = 1000; // after load: put the real title back (updates history)
-const CLOSE_MS = 2000; // after load: close the tab
-const FAILSAFE_MS = 20000; // never leave a tab open longer than this
+const CLOSE_AFTER_DOM_MS = 400; // after the real title is restored: close the tab
+const MAX_AFTER_COMMIT_MS = 3000; // hard cap once Google has answered
+const FAILSAFE_MS = 20000; // never leave a tab open longer than this (e.g. offline)
 const DEDUPE_MS = 10000; // engines fire several navigation events per search
 
 const recent = new Map(); // "tabId:query" -> timestamp
 const ours = new Set(); // tab ids we created (in-memory copy)
+const jobs = new Map(); // tab id -> { finish, capped }
 
 // Tab ids are kept in session storage so a suspended service worker can still
 // clean up after itself.
@@ -86,11 +87,26 @@ const run = (tabId, func, args = []) =>
     .executeScript({ target: { tabId }, func, args, injectImmediately: true })
     .catch(() => {});
 
-// Apply the disguise as soon as our Google tab starts loading.
+// Apply the disguise as soon as our Google tab starts loading. By the time the
+// navigation commits, Google has received the request, so the search is already
+// visible to network filters and history; the cap below closes the tab even if
+// the rest of the page is slow.
 chrome.webNavigation.onCommitted.addListener((details) => {
-  if (details.frameId === 0 && ours.has(details.tabId)) {
-    run(details.tabId, mask, [MASK_TITLE, chrome.runtime.getURL("icons/32.png")]);
+  const job = jobs.get(details.tabId);
+  if (details.frameId !== 0 || !job) return;
+  run(details.tabId, mask, [MASK_TITLE, chrome.runtime.getURL("icons/32.png")]);
+  if (!job.capped) {
+    job.capped = true;
+    setTimeout(job.finish, MAX_AFTER_COMMIT_MS);
   }
+});
+
+// Once the HTML is parsed Google's real <title> exists: restore it so history
+// records the real page name, then close right away.
+chrome.webNavigation.onDOMContentLoaded.addListener((details) => {
+  const job = jobs.get(details.tabId);
+  if (details.frameId !== 0 || !job) return;
+  run(details.tabId, unmask).then(() => setTimeout(job.finish, CLOSE_AFTER_DOM_MS));
 });
 
 // --- Mirroring ---------------------------------------------------------------
@@ -103,7 +119,7 @@ async function openHidden(url, windowId) {
     // The origin window may be gone or not a normal window; use any window.
     tab = await chrome.tabs.create({ url, active: false });
   }
-  await track(tab.id);
+  track(tab.id).catch(() => {}); // don't delay registering the job below
   return tab.id;
 }
 
@@ -114,15 +130,10 @@ async function mirror(query, windowId) {
   const finish = () => {
     if (done) return;
     done = true;
-    chrome.tabs.onUpdated.removeListener(onUpdated);
+    jobs.delete(tabId);
     dispose(tabId);
   };
-  const onUpdated = (id, info) => {
-    if (id !== tabId || info.status !== "complete") return;
-    setTimeout(() => run(tabId, unmask), RESTORE_MS);
-    setTimeout(finish, CLOSE_MS);
-  };
-  chrome.tabs.onUpdated.addListener(onUpdated);
+  jobs.set(tabId, { finish, capped: false });
   setTimeout(finish, FAILSAFE_MS);
 }
 
