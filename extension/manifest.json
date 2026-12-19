@@ -3,7 +3,7 @@
   "name": "AltSearch",
   "version": "1.0.0",
   "minimum_chrome_version": "105",
-  "description": "Mirrors searches made on alternative search engines to Google in a hidden background window, so existing Google-based monitoring sees them.",
+  "description": "Mirrors searches made on alternative search engines to Google in a hidden background tab, so existing Google-based monitoring sees them.",
   "incognito": "not_allowed",
   "icons": {
     "16": "icons/16.png",
@@ -11,9 +11,27 @@
     "48": "icons/48.png",
     "128": "icons/128.png"
   },
-  "permissions": ["webNavigation", "alarms", "storage"],
+  "permissions": [
+    "webNavigation",
+    "alarms",
+    "storage",
+    "scripting"
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
-  }
+  },
+  "host_permissions": [
+    "https://www.google.com/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/32.png"
+      ],
+      "matches": [
+        "https://www.google.com/*"
+      ]
+    }
+  ]
 }

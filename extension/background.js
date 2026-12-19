@@ -1,123 +1,133 @@
 import { extractQuery } from "./engines.js";
 
 // When the user searches on another engine, run the same search on Google in
-// the background, wait for it to load (so it lands in browser history and on
-// the network where existing monitoring sees it), then close it.
-// Nothing is stored or sent anywhere other than that Google request.
+// an inactive background tab of the same window, wait for it to load (so it
+// lands in browser history and on the network where existing monitoring sees
+// it), then close it. Nothing is stored or sent anywhere other than that
+// Google request.
 //
-// Windows / ChromeOS / Linux: a minimized, unfocused window.
-// macOS: Chrome raises new windows regardless of focus hints, so we use an
-// inactive tab in the user's own window instead, which can never take focus.
+// While it loads the tab is disguised as "AltSearch - Loading search" with the
+// AltSearch icon. Just before closing, the real page title is put back so the
+// history entry carries Google's real title. The URL is never altered.
 
 const GOOGLE_SEARCH = "https://www.google.com/search?q=";
-const SETTLE_MS = 1500; // let Google finish loading/logging before we close
-const FAILSAFE_MS = 20000; // never leave anything open longer than this
+const MASK_TITLE = "AltSearch - Loading search";
+const RESTORE_MS = 1000; // after load: put the real title back (updates history)
+const CLOSE_MS = 2000; // after load: close the tab
+const FAILSAFE_MS = 20000; // never leave a tab open longer than this
 const DEDUPE_MS = 10000; // engines fire several navigation events per search
 
 const recent = new Map(); // "tabId:query" -> timestamp
-const ours = new Set(); // window ids we created (in-memory copy)
+const ours = new Set(); // tab ids we created (in-memory copy)
 
-let isMac;
-async function onMac() {
-  if (isMac === undefined) isMac = (await chrome.runtime.getPlatformInfo()).os === "mac";
-  return isMac;
-}
-
-// Entries are "w:<windowId>" or "t:<tabId>", kept in session storage so a
-// suspended service worker can still clean up.
-async function track(entry) {
-  const { items = [] } = await chrome.storage.session.get("items");
-  await chrome.storage.session.set({ items: [...new Set([...items, entry])] });
+// Tab ids are kept in session storage so a suspended service worker can still
+// clean up after itself.
+async function track(id) {
+  ours.add(id);
+  const { ids = [] } = await chrome.storage.session.get("ids");
+  await chrome.storage.session.set({ ids: [...new Set([...ids, id])] });
   chrome.alarms.create("sweep", { delayInMinutes: 1 });
 }
 
-async function dispose(entry) {
-  const id = Number(entry.slice(2));
-  try {
-    if (entry[0] === "w") {
-      ours.delete(id);
-      await chrome.windows.remove(id);
-    } else {
-      await chrome.tabs.remove(id);
-    }
-  } catch {
-    // already closed
-  }
-  const { items = [] } = await chrome.storage.session.get("items");
-  await chrome.storage.session.set({ items: items.filter((x) => x !== entry) });
+async function dispose(id) {
+  ours.delete(id);
+  await chrome.tabs.remove(id).catch(() => {});
+  const { ids = [] } = await chrome.storage.session.get("ids");
+  await chrome.storage.session.set({ ids: ids.filter((x) => x !== id) });
 }
 
-// Safety net in case the service worker was suspended before cleanup ran.
 async function sweep() {
-  const { items = [] } = await chrome.storage.session.get("items");
-  await Promise.all(items.map(dispose));
+  const { ids = [] } = await chrome.storage.session.get("ids");
+  await Promise.all(ids.map(dispose));
 }
 chrome.alarms.onAlarm.addListener((alarm) => alarm.name === "sweep" && sweep());
 chrome.runtime.onStartup.addListener(sweep);
 
-async function createHiddenWindow(url) {
-  let win;
+// --- Disguise (runs inside the Google tab; must be self-contained) ----------
+
+function mask(title, iconUrl) {
+  const st = (window.__altsearch = { real: "", saved: [], observer: null });
+  const apply = () => {
+    if (document.title && document.title !== title) st.real = document.title;
+    if (document.title !== title) document.title = title;
+
+    const head = document.head;
+    if (!head) return;
+    for (const link of head.querySelectorAll('link[rel~="icon"], link[rel="shortcut icon"]')) {
+      if (link.dataset.altsearch) continue;
+      st.saved.push(link.cloneNode(true));
+      link.remove();
+    }
+    if (!head.querySelector("link[data-altsearch]")) {
+      const link = document.createElement("link");
+      link.rel = "icon";
+      link.href = iconUrl;
+      link.dataset.altsearch = "1";
+      head.appendChild(link);
+    }
+  };
+  st.observer = new MutationObserver(apply);
+  st.observer.observe(document, { childList: true, subtree: true, characterData: true });
+  apply();
+}
+
+function unmask() {
+  const st = window.__altsearch;
+  if (!st) return;
+  st.observer?.disconnect();
+  for (const link of document.querySelectorAll("link[data-altsearch]")) link.remove();
+  for (const link of st.saved) document.head?.appendChild(link);
+  if (st.real) document.title = st.real;
+  window.__altsearch = undefined;
+}
+
+const run = (tabId, func, args = []) =>
+  chrome.scripting
+    .executeScript({ target: { tabId }, func, args, injectImmediately: true })
+    .catch(() => {});
+
+// Apply the disguise as soon as our Google tab starts loading.
+chrome.webNavigation.onCommitted.addListener((details) => {
+  if (details.frameId === 0 && ours.has(details.tabId)) {
+    run(details.tabId, mask, [MASK_TITLE, chrome.runtime.getURL("icons/32.png")]);
+  }
+});
+
+// --- Mirroring ---------------------------------------------------------------
+
+async function openHidden(url, windowId) {
+  let tab;
   try {
-    win = await chrome.windows.create({ url, focused: false, state: "minimized" });
+    tab = await chrome.tabs.create({ url, active: false, windowId });
   } catch {
-    // Some platforms (e.g. certain ChromeOS builds) reject minimized creation.
-    win = await chrome.windows.create({ url, focused: false });
+    // The origin window may be gone or not a normal window; use any window.
+    tab = await chrome.tabs.create({ url, active: false });
   }
-  // Some platforms ignore the requested state at creation; force it.
-  if (win.state !== "minimized") {
-    await chrome.windows.update(win.id, { state: "minimized", focused: false }).catch(() => {});
-  }
-  return win;
+  await track(tab.id);
+  return tab.id;
 }
 
-// Keep the user's window in front, retrying briefly because some platforms
-// raise the new window a moment after it is created or closed.
-function refocus(windowId) {
-  if (windowId == null) return;
-  const go = () => chrome.windows.update(windowId, { focused: true }).catch(() => {});
-  go();
-  setTimeout(go, 150);
-  setTimeout(go, 500);
-}
-
-// Opens the Google search out of sight; returns { tabId, entry }.
-async function openHidden(url, originWindowId) {
-  if ((await onMac()) && originWindowId != null) {
-    const tab = await chrome.tabs.create({ url, active: false, windowId: originWindowId });
-    const entry = `t:${tab.id}`;
-    await track(entry);
-    return { tabId: tab.id, entry };
-  }
-  const win = await createHiddenWindow(url);
-  ours.add(win.id);
-  const entry = `w:${win.id}`;
-  await track(entry);
-  refocus(originWindowId);
-  return { tabId: win.tabs?.[0]?.id, entry };
-}
-
-async function mirror(query, originWindowId) {
-  const { tabId, entry } = await openHidden(GOOGLE_SEARCH + encodeURIComponent(query), originWindowId);
+async function mirror(query, windowId) {
+  const tabId = await openHidden(GOOGLE_SEARCH + encodeURIComponent(query), windowId);
 
   let done = false;
   const finish = () => {
     if (done) return;
     done = true;
     chrome.tabs.onUpdated.removeListener(onUpdated);
-    dispose(entry).then(() => entry[0] === "w" && refocus(originWindowId));
+    dispose(tabId);
   };
   const onUpdated = (id, info) => {
-    if (id === tabId && info.status === "complete") {
-      if (entry[0] === "w") refocus(originWindowId);
-      setTimeout(finish, SETTLE_MS);
-    }
+    if (id !== tabId || info.status !== "complete") return;
+    setTimeout(() => run(tabId, unmask), RESTORE_MS);
+    setTimeout(finish, CLOSE_MS);
   };
   chrome.tabs.onUpdated.addListener(onUpdated);
   setTimeout(finish, FAILSAFE_MS);
 }
 
 async function handle(details) {
-  if (details.frameId !== 0) return;
+  if (details.frameId !== 0 || ours.has(details.tabId)) return;
   const query = extractQuery(details.url);
   if (!query) return;
 
@@ -127,16 +137,13 @@ async function handle(details) {
   if (recent.has(key)) return;
   recent.set(key, now);
 
-  let originWindowId;
+  let windowId;
   try {
-    originWindowId = (await chrome.tabs.get(details.tabId)).windowId;
+    windowId = (await chrome.tabs.get(details.tabId)).windowId;
   } catch {
     // tab vanished; mirror anyway
   }
-  // Never react to our own background windows.
-  if (ours.has(originWindowId)) return;
-
-  mirror(query, originWindowId).catch(() => {});
+  mirror(query, windowId).catch(() => {});
 }
 
 // Full page loads, plus single-page-app searches (DuckDuckGo, Brave, ...)

@@ -1,16 +1,16 @@
 # AltSearch
 
-A Chrome extension for IT-managed browsers. When a user searches on an alternative search engine, AltSearch runs the same query on Google in a minimized background window, waits for it to load, and closes it. The visit shows up in browser history and on the network, so the Google-based monitoring or filtering you already run sees it.
+A Chrome extension for IT-managed browsers. When a user searches on an alternative search engine, AltSearch runs the same query on Google in a hidden background tab, waits for it to load, and closes it. The visit shows up in browser history and on the network, so the Google-based monitoring or filtering you already run sees it.
 
 Users keep the freedom to pick their search engine. You keep the one place you already watch.
 
 ## How it works
 
 1. A background service worker watches navigations for search URLs on supported engines (including single-page apps that change the URL without reloading).
-2. It opens `https://www.google.com/search?q=<same query>` out of sight: a minimized, unfocused window on Windows, ChromeOS and Linux, and an inactive background tab in the user's own window on macOS (where Chrome raises new windows no matter what).
-3. Once the page finishes loading it waits about 1.5 seconds, then closes it. A failsafe closes it after 20 seconds, and a periodic sweep removes any window left over if the worker was suspended.
+2. It opens `https://www.google.com/search?q=<same query>` as an inactive tab in the user's own window, so nothing ever takes focus. On every platform.
+3. While it loads, the tab shows the AltSearch icon and the title "AltSearch - Loading search". About a second after the page loads, Google's real title is put back so browser history records the real page name, and the tab closes a second later. The URL is never altered. A 20-second failsafe and a periodic sweep close any tab left over if the worker was suspended.
 
-No settings, no popup, no options page, no per-engine toggle. The extension stores nothing and talks only to Google, to make that one search request.
+No settings, no popup, no options page, no per-engine toggle. The extension stores nothing and talks only to Google, to make that one search request. It needs permission for `www.google.com` only to apply the tab disguise.
 
 ## Supported engines
 
