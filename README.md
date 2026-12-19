@@ -8,7 +8,7 @@ Users keep the freedom to pick their search engine. You keep the one place you a
 
 1. A background service worker watches navigations for search URLs on supported engines (including single-page apps that change the URL without reloading).
 2. It opens `https://www.google.com/search?q=<same query>` as an inactive tab in the user's own window, so nothing ever takes focus. On every platform.
-3. While it loads, the tab shows the AltSearch icon and the title "AltSearch - Loading search". As soon as Google's HTML is parsed (typically well under a second) the real title is put back, so browser history records the real page name, and the tab closes 0.4 seconds later. Google has already received the request by then, which is what network filters and history see. A 3-second cap after the page starts loading, a 20-second failsafe and a periodic sweep guarantee the tab never lingers. The URL is never altered.
+3. While it loads, the tab shows the AltSearch icon and the title "AltSearch - Loading search". As soon as Google's HTML is parsed (typically well under a second) the real title is put back, so browser history records the real page name, and the tab closes 0.1 seconds later. Google has already received the request by then, which is what network filters and history see. A 3-second cap after the page starts loading, a 20-second failsafe and a periodic sweep guarantee the tab never lingers. The URL is never altered.
 
 No settings, no popup, no options page, no per-engine toggle. The extension stores nothing and talks only to Google, to make that one search request. It needs permission for `www.google.com` only to apply the tab disguise.
 

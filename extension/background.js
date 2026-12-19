@@ -12,7 +12,7 @@ import { extractQuery } from "./engines.js";
 
 const GOOGLE_SEARCH = "https://www.google.com/search?q=";
 const MASK_TITLE = "AltSearch - Loading search";
-const CLOSE_AFTER_DOM_MS = 400; // after the real title is restored: close the tab
+const CLOSE_AFTER_DOM_MS = 100; // after the real title is restored: close the tab
 const MAX_AFTER_COMMIT_MS = 3000; // hard cap once Google has answered
 const FAILSAFE_MS = 20000; // never leave a tab open longer than this (e.g. offline)
 const DEDUPE_MS = 10000; // engines fire several navigation events per search
@@ -76,8 +76,7 @@ function unmask() {
   const st = window.__altsearch;
   if (!st) return;
   st.observer?.disconnect();
-  for (const link of document.querySelectorAll("link[data-altsearch]")) link.remove();
-  for (const link of st.saved) document.head?.appendChild(link);
+  // The AltSearch icon stays until the tab closes; only the title is restored.
   if (st.real) document.title = st.real;
   window.__altsearch = undefined;
 }
@@ -102,7 +101,8 @@ chrome.webNavigation.onCommitted.addListener((details) => {
 });
 
 // Once the HTML is parsed Google's real <title> exists: restore it so history
-// records the real page name, then close right away.
+// records the real page name, then close almost immediately so the real title
+// is barely ever visible in the tab strip.
 chrome.webNavigation.onDOMContentLoaded.addListener((details) => {
   const job = jobs.get(details.tabId);
   if (details.frameId !== 0 || !job) return;
