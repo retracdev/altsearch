@@ -40,12 +40,28 @@ chrome.alarms.onAlarm.addListener((alarm) => alarm.name === "sweep" && sweep());
 chrome.runtime.onStartup.addListener(sweep);
 
 async function createHiddenWindow(url) {
+  let win;
   try {
-    return await chrome.windows.create({ url, focused: false, state: "minimized" });
+    win = await chrome.windows.create({ url, focused: false, state: "minimized" });
   } catch {
     // Some platforms (e.g. certain ChromeOS builds) reject minimized creation.
-    return await chrome.windows.create({ url, focused: false });
+    win = await chrome.windows.create({ url, focused: false });
   }
+  // Some platforms ignore the requested state at creation; force it.
+  if (win.state !== "minimized") {
+    await chrome.windows.update(win.id, { state: "minimized", focused: false }).catch(() => {});
+  }
+  return win;
+}
+
+// Keep the user's window in front, retrying briefly because some platforms
+// raise the new window a moment after it is created or closed.
+function refocus(windowId) {
+  if (windowId == null) return;
+  const go = () => chrome.windows.update(windowId, { focused: true }).catch(() => {});
+  go();
+  setTimeout(go, 150);
+  setTimeout(go, 500);
 }
 
 async function mirror(query, originWindowId) {
@@ -53,20 +69,20 @@ async function mirror(query, originWindowId) {
   const tabId = win.tabs?.[0]?.id;
   await trackWindow(win.id);
 
-  // Some platforms still raise a new window; hand focus straight back.
-  if (originWindowId != null) {
-    chrome.windows.update(originWindowId, { focused: true }).catch(() => {});
-  }
+  refocus(originWindowId);
 
   let done = false;
   const finish = () => {
     if (done) return;
     done = true;
     chrome.tabs.onUpdated.removeListener(onUpdated);
-    closeWindow(win.id);
+    closeWindow(win.id).then(() => refocus(originWindowId));
   };
   const onUpdated = (id, info) => {
-    if (id === tabId && info.status === "complete") setTimeout(finish, SETTLE_MS);
+    if (id === tabId && info.status === "complete") {
+      refocus(originWindowId);
+      setTimeout(finish, SETTLE_MS);
+    }
   };
   chrome.tabs.onUpdated.addListener(onUpdated);
   setTimeout(finish, FAILSAFE_MS);
