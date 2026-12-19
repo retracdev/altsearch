@@ -1,11 +1,11 @@
 // Popular search engines AltSearch recognises. Google is deliberately absent.
 //   hosts: matched as the exact host or any subdomain of it
-//   path:  required URL path prefix (omit to accept any path)
+//   path:  required URL path prefix, or a list of prefixes (omit to accept any path)
 //   param: query-string parameter(s) holding the search terms
 export const ENGINES = [
   { name: "DuckDuckGo", hosts: ["duckduckgo.com"], param: ["q"] },
   { name: "Ecosia", hosts: ["ecosia.org"], path: "/search", param: ["q"] },
-  { name: "Yahoo", hosts: ["search.yahoo.com", "search.yahoo.co.jp"], path: "/search", param: ["p"] },
+  { name: "Yahoo", hosts: ["search.yahoo.com", "search.yahoo.co.jp"], path: ["/search", "/yhs/search"], param: ["p"] },
   { name: "Bing", hosts: ["bing.com"], path: "/search", param: ["q"] },
   { name: "Brave Search", hosts: ["search.brave.com"], path: "/search", param: ["q"] },
   { name: "Startpage", hosts: ["startpage.com"], path: "/", param: ["query", "q"] },
@@ -37,7 +37,10 @@ export function extractQuery(href) {
     hosts.some((h) => host === h || host.endsWith("." + h)),
   );
   if (!engine) return null;
-  if (engine.path && !url.pathname.startsWith(engine.path)) return null;
+  if (engine.path) {
+    const prefixes = [].concat(engine.path);
+    if (!prefixes.some((p) => url.pathname.startsWith(p))) return null;
+  }
 
   for (const key of engine.param) {
     const value = url.searchParams.get(key)?.trim();
