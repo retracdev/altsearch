@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "AltSearch",
+  "version": "1.0.0",
+  "minimum_chrome_version": "105",
+  "description": "Mirrors searches made on alternative search engines to Google in a hidden background window, so existing Google-based monitoring sees them.",
+  "incognito": "not_allowed",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "permissions": ["webNavigation", "alarms", "storage"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  }
+}
